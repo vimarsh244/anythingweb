@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Dict
 
-from fastapi import FastAPI, Response, status
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi import FastAPI, Response, status, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
 from bs4 import BeautifulSoup
 
 from .config import settings
@@ -15,6 +17,7 @@ from .db import init_db, fetchone, fetchall, execute
 from .llm import llm_client
 
 
+templates = Jinja2Templates(directory="templates")
 app = FastAPI(title=settings.app_name)
 
 
@@ -50,12 +53,32 @@ def _parse_title_excerpt_links(html: str) -> tuple[str, str, list[dict]]:
 	return title, excerpt, links
 
 
+def _extract_fenced_html(text: str) -> str | None:
+	m = re.search(r"```html\s*(.*?)\s*```", text, flags=re.S | re.I)
+	if m:
+		return m.group(1)
+	return None
+
+
+def _inject_warning_script(html: str) -> str:
+	# inject a console warning script before closing body
+	warning = (
+		"<script>console.log(\"DO NOT enter anything here - this is an AI-generated page. \" + "
+		"\"Attackers could read your browser info.\");</script>"
+	)
+	if "</body>" in html.lower():
+		# naive case-insensitive replace preserving original case for body
+		return re.sub(r"</body>", warning + "</body>", html, flags=re.I)
+	return html + warning
+
+
 @app.get("/robots.txt", response_class=PlainTextResponse)
 async def robots() -> str:
 	base = settings.app_base_url.rstrip("/")
 	return (
 		"User-agent: *\n"
 		"Allow: /index\n"
+		"Allow: /\n"
 		"Disallow: /api\n"
 		f"Sitemap: {base}/sitemap.xml\n"
 	)
@@ -72,58 +95,50 @@ async def sitemap() -> str:
 	return xml
 
 
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request) -> Any:
+	return templates.TemplateResponse(
+		"home.html",
+		{"request": request, "app_name": settings.app_name, "base": settings.app_base_url.rstrip("/")},
+	)
+
+
 @app.get("/index", response_class=HTMLResponse)
-async def index() -> str:
+async def index(request: Request) -> Any:
 	rows = fetchall(
 		"SELECT slug, id, title, excerpt FROM pages WHERE status='ready' ORDER BY created_at DESC LIMIT 200"
 	)
-	items = "\n".join(
-		f"<li><a href='/{r['slug']}'>{r['title'] or r['slug']}</a><br><small>{(r['excerpt'] or '')}</small></li>"
-		for r in rows
+	return templates.TemplateResponse(
+		"index.html",
+		{"request": request, "app_name": settings.app_name, "rows": rows},
 	)
-	html = f"""
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<title>{settings.app_name} — index</title>
-<style>
-body {{ font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 2rem; }}
-header {{ margin-bottom: 1rem; }}
-ul {{ list-style: none; padding: 0; }}
-li {{ margin: 1rem 0; }}
-</style>
-</head>
-<body>
-<header>
-	<h1>{settings.app_name}</h1>
-	<p>ai-generated pages snapshot. request any path to create it.</p>
-</header>
-<main>
-	<ul>
-	{items}
-	</ul>
-</main>
-</body>
-</html>
-"""
-	return html
 
 
 @app.get("/{full_path:path}", response_class=HTMLResponse)
 async def serve_or_generate(full_path: str, response: Response) -> Any:
-	# normalize and skip internal routes already defined
-	if full_path in ("", "index", "robots.txt", "sitemap.xml"):
+	# explicit pages handled above
+	if full_path in ("index", "robots.txt", "sitemap.xml"):
 		return await index() if full_path == "index" else PlainTextResponse("", status_code=404)
 
-	slug = _slugify(full_path)
-	row = fetchone("SELECT * FROM pages WHERE slug = ?", (slug,))
-	if row and row.get("status") == "ready":
-		# serve stored HTML
-		html = row.get("storage_key") or ""
-		return HTMLResponse(content=html, status_code=200)
+	# support immutable snapshots when a UUID is present: /<slug>-<uuid>
+	slug_candidate = _slugify(full_path)
+	uuid_part: str | None = None
+	if "-" in slug_candidate:
+		parts = slug_candidate.rsplit("-", 1)
+		if len(parts[1]) >= 8:  # naive check; treat last hyphen-part as uuid-ish
+			uuid_part = parts[1]
 
-	# miss: generate
+	if uuid_part:
+		row = fetchone("SELECT * FROM pages WHERE slug = ?", (slug_candidate,))
+		if row and row.get("status") == "ready":
+			return HTMLResponse(content=row.get("storage_key") or "", status_code=200)
+		# if not found, fall through to generate a fresh snapshot for the base slug
+		base_slug = slug_candidate[: -(len(uuid_part) + 1)]
+		slug = base_slug
+	else:
+		slug = slug_candidate
+
+	# always create a new snapshot for the base slug
 	topic = slug.replace("-", " ")
 	try:
 		html_raw, model_id = await llm_client.generate_html(slug, topic)
@@ -139,25 +154,35 @@ async def serve_or_generate(full_path: str, response: Response) -> Any:
 """
 		return HTMLResponse(content=placeholder, status_code=status.HTTP_202_ACCEPTED)
 
-	html_final = html_raw  # no sanitization for now
+	# prefer fenced HTML if present
+	extracted = _extract_fenced_html(html_raw)
+	html_final = extracted if extracted else html_raw
+
+	# inject console warning
+	html_final = _inject_warning_script(html_final)
+
+	# assign an immutable UUID and store under slug-<uuid>
+	page_uuid = str(uuid.uuid4())
+	slug_with_uuid = f"{slug}-{page_uuid}"
+	url_with_uuid = f"/{slug_with_uuid}"
+
 	title, excerpt, links = _parse_title_excerpt_links(html_final)
 
-	page_id = str(uuid.uuid4())
-	storage_key = html_final
 	execute(
 		"INSERT OR REPLACE INTO pages (id, slug, url, title, excerpt, storage_key, llm_model, prompt, parsed_links, status) "
 		"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		(
-			page_id,
-			slug,
-			f"/{slug}",
+			page_uuid,
+			slug_with_uuid,
+			url_with_uuid,
 			title,
 			excerpt,
-			storage_key,
+			html_final,
 			model_id,
-			json.dumps({"slug": slug, "topic": topic}),
+			json.dumps({"slug": slug}),
 			json.dumps(links),
 			"ready",
 		),
 	)
+
 	return HTMLResponse(content=html_final, status_code=200)

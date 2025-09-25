@@ -9,20 +9,32 @@ from google.genai.types import GenerateContentConfig
 
 from .config import settings
 
+try:
+	from cerebras.cloud.sdk import Cerebras  # type: ignore
+except Exception:  # pragma: no cover
+	Cerebras = None  # pyright: ignore[reportAssignmentType]
+
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # pick a small set of generally-free models on OpenRouter; can be tuned later
 OPENROUTER_MODEL_POOL = [
+    "openai/gpt-oss-20b:free",
 	"x-ai/grok-4-fast:free",
 	"z-ai/glm-4.5-air:free",
 	"qwen/qwen3-235b-a22b:free",
 	"google/gemini-2.0-flash-exp:free",
-	"openai/gpt-oss-20b:free",
 	"mistralai/mistral-small-3.2-24b-instruct:free",
 	"meta-llama/llama-4-maverick:free",
 ]
 
-# Gemini free-tier model id (AI Studio) — 2.5 flash as per docs
+# Cerebras models (free tier per docs)
+CEREBRAS_MODEL_POOL = [
+	"gpt-oss-120b",
+	"llama-4-scout-17b-16e-instruct",
+	"qwen-3-235b-a22b-instruct-2507",
+]
+
+# Gemini free-tier model id (AI Studio)
 GEMINI_MODEL_ID = "gemini-2.5-flash"
 
 
@@ -41,8 +53,10 @@ class LLMClient:
 			pool.extend([f"openrouter:{m}" for m in OPENROUTER_MODEL_POOL])
 		if settings.google_api_key:
 			pool.append("gemini:gemini-2.5-flash")
+		if settings.cerebras_api_key and Cerebras is not None:
+			pool.extend([f"cerebras:{m}" for m in CEREBRAS_MODEL_POOL])
 		if not pool:
-			raise RuntimeError("no LLM providers configured (set OPENROUTER_API_KEY or GOOGLE_API_KEY)")
+			raise RuntimeError("no LLM providers configured (set OPENROUTER_API_KEY, GOOGLE_API_KEY, or CEREBRAS_API_KEY)")
 		self.rr = RoundRobin(pool)
 
 	async def generate_html(self, slug: str, topic: str) -> tuple[str, str]:
@@ -55,6 +69,10 @@ class LLMClient:
 			model = provider.split(":", 1)[1]
 			content = await self._via_gemini(model, slug, topic)
 			return content, f"gemini:{model}"
+		if provider.startswith("cerebras:"):
+			model = provider.split(":", 1)[1]
+			content = await self._via_cerebras(model, slug, topic)
+			return content, f"cerebras:{model}"
 		raise RuntimeError("unknown provider")
 
 	async def _via_openrouter(self, model: str, slug: str, topic: str) -> str:
@@ -101,20 +119,39 @@ class LLMClient:
 		loop = asyncio.get_running_loop()
 		return await loop.run_in_executor(None, _call_blocking)
 
+	async def _via_cerebras(self, model: str, slug: str, topic: str) -> str:
+		prompt = self._page_prompt(slug, topic)
+
+		def _call_blocking() -> str:
+			client = Cerebras(api_key=settings.cerebras_api_key)
+			resp = client.chat.completions.create(
+				model=model,
+				messages=[
+					{"role": "system", "content": self._system_instructions()},
+					{"role": "user", "content": prompt},
+				],
+			)
+			return resp.choices[0].message.content  # type: ignore[attr-defined]
+
+		loop = asyncio.get_running_loop()
+		return await loop.run_in_executor(None, _call_blocking)
+
 	def _system_instructions(self) -> str:
 		return (
-			"You are an expert web author. Return a full standalone HTML5 document. "
-			"Rules: valid <!doctype html>, include <meta> and <title>, inline <style> only, "
-			"NO external scripts, avoid remote resources. At end include an HTML comment "
-			"<!-- METADATA: {\"title\": ..., \"excerpt\": ..., \"links\": [{\"href\": ..., \"title\": ...}]} -->."
+			"Return only a complete standalone HTML5 document. "
+            "Understand from the given topic what the page is about. if it is game then make a fully featured game, or if it is a blog then make a blog post, or if it is a news article then make a news article, etc."
+			"Make the document visually distinctive and tasteful, not generic. very important that the CSS and design is very tasteful and unique to the page."
+			"No code fences, no markdown, no explanations, no comments. "
+			"Must include <!doctype html>, <html>, <head> with <meta charset> and <title>, and <body>. "
+			"Use inline <style> and <script> only."
 		)
 
 	def _page_prompt(self, slug: str, topic: str) -> str:
 		base = settings.app_base_url.rstrip("/")
 		return (
 			f"Generate a page for slug '/{slug}'. Topic: {topic}. "
-			f"All internal links must be absolute paths under {base} (e.g., {base}/blog/..., {base}/games/...). "
-			"Include a clear H1 title, navigation with a few internal links, and body content."
+			f"All internal links must be absolute paths under {base}/<relevant to {slug}>/..., "
+			"Output only the HTML document."
 		)
 
 

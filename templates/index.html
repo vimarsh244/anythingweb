@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ app_name }} — index{% endblock %}
+{% block header_extra %}
+<p>immutable generated pages by date. go to <a href="/">/</a> to make a new one.</p>
+{% endblock %}
+{% block content %}
+<ul>
+	{% for row in rows %}
+	<li>
+		<a href="/{{ row.slug }}">{{ row.title or row.slug }}</a><br>
+		<small>{{ row.excerpt or '' }}</small>
+	</li>
+	{% endfor %}
+</ul>
+{% endblock %}

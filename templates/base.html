@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<title>{% block title %}{{ app_name }}{% endblock %}</title>
+	<style>
+		body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 2rem; max-width: 960px; }
+		header { margin-bottom: 1.5rem; }
+		ul { list-style: none; padding: 0; }
+		li { margin: 1rem 0; }
+		input[type=text] { width: 70%; padding: .7rem 1rem; border: 1px solid #ccc; border-radius: 8px; }
+		button { padding: .7rem 1rem; border-radius: 8px; border: 1px solid #111; background: #111; color: #fff; cursor: pointer; }
+		small.disclaimer { display:block; margin-top: .5rem; color: #b00; }
+		.examples a { margin-right: 1rem; }
+	</style>
+</head>
+<body>
+	<header>
+		<h1>{{ app_name }}</h1>
+		{% block header_extra %}{% endblock %}
+	</header>
+	<section>
+		{% block content %}{% endblock %}
+	</section>
+</body>
+</html>

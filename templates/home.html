@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ app_name }}{% endblock %}
+{% block header_extra %}
+<p>type any path like <code>/blog/why-we-adopted-ethereum</code> or <code>/games/snake</code> and we’ll generate it. every request creates a new immutable snapshot with a UUID.</p>
+<small class="disclaimer">do not trust any content here — everything is AI-generated.</small>
+{% endblock %}
+{% block content %}
+<form id="nav" onsubmit="event.preventDefault(); var v = document.getElementById('p').value.trim(); if(!v.startsWith('/')) v='/' + v; window.location.href=v;">
+	<input id="p" type="text" placeholder="/blog/your-idea or games/something" />
+	<button type="submit">go</button>
+</form>
+<p class="examples">try: <a href="{{ base }}/blog/hello-world">blog/hello-world</a> <a href="{{ base }}/games/dino">games/dino</a></p>
+<p>see recent snapshots on <a href="{{ base }}/index">/index</a></p>
+<script>console.log("homepage: this site generates pages on the fly. do not paste secrets here.");</script>
+{% endblock %}
