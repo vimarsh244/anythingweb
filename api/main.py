@@ -95,6 +95,12 @@ async def sitemap() -> str:
 	return xml
 
 
+# add favicon handler to ignore missing icon
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> PlainTextResponse:
+	return PlainTextResponse("", status_code=204)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request) -> Any:
 	return templates.TemplateResponse(

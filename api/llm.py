@@ -32,6 +32,9 @@ CEREBRAS_MODEL_POOL = [
 	"gpt-oss-120b",
 	"llama-4-scout-17b-16e-instruct",
 	"qwen-3-235b-a22b-instruct-2507",
+    "qwen-3-235b-a22b-thinking-2507",
+    "llama-3.3-70b",
+    "qwen-3-coder-480b",
 ]
 
 # Gemini free-tier model id (AI Studio)
@@ -149,8 +152,8 @@ class LLMClient:
 	def _page_prompt(self, slug: str, topic: str) -> str:
 		base = settings.app_base_url.rstrip("/")
 		return (
-			f"Generate a page for slug '/{slug}'. Topic: {topic}. "
-			f"All internal links must be absolute paths under {base}/<relevant to {slug}>/..., "
+			f"Generate a page for slug '/{slug}'. Topic: {topic}. - Make it have good tastefuly UI, again {slug} "
+			f"All internal links must be absolute paths under /<relevant to {slug}>/...,  "
 			"Output only the HTML document."
 		)
 
